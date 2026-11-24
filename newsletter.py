@@ -88,7 +88,7 @@ def env_number(name, default, kind=float):
         return default
 
 
-VERSION = "1.3.4"
+VERSION = "1.3.5"
 PROJECT_URL = "https://github.com/YoussefElnaka/egyptian-film-radar"
 
 EMAIL_ADDRESS = os.environ.get("EMAIL_ADDRESS")
@@ -963,21 +963,38 @@ class Buttondown:
         body = self.as_html(card)
         # Same content on the same day = same key, so a retried request can't send twice.
         key = "efr-" + today() + "-" + hashlib.sha256((subject + body).encode("utf-8")).hexdigest()[:32]
-        return self.create_email({
+        payload = {
             "subject": subject,
             "body": body,
             "status": "about_to_send",
             "slug": f"issue-{today()}",
             "archival_mode": "enabled",
             "commenting_mode": "disabled",
-        }, extra_headers={
+        }
+        headers = {
             "X-Idempotency-Key": key,
             # Since Buttondown's 2026-04-01 API version, creating an email that
             # sends straight away ("about_to_send") is refused with
             # "sending_requires_confirmation" until the API key has confirmed
             # once with this header. Sending it every time is harmless.
             "X-Buttondown-Live-Dangerously": "true",
-        })
+        }
+        try:
+            return self.create_email(payload, extra_headers=headers)
+        except RuntimeError as e:
+            # Buttondown remembers the response to each idempotency key and
+            # replays it for any later request with the same key, errors
+            # included. So after a refused send, re-running the same issue on the
+            # same day just gets the old error back, even once the cause is fixed.
+            # A 4xx means no email was created, so one retry under a fresh key
+            # can't send twice. Anything else (5xx, timeouts) is not retried,
+            # since the email might have gone out.
+            if not re.search(r"failed: 4\d\d ", str(e)):
+                raise
+            print("Note: Buttondown refused the issue (possibly a replay of an earlier "
+                  "error). Retrying once with a fresh idempotency key.")
+            headers["X-Idempotency-Key"] = f"{key}-retry-{int(time.time())}"
+            return self.create_email(payload, extra_headers=headers)
 
     def cleanup_old_notes(self):
         """Delete private notes from earlier runs. They're kept for a day
