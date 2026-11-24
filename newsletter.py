@@ -88,7 +88,7 @@ def env_number(name, default, kind=float):
         return default
 
 
-VERSION = "1.3.3"
+VERSION = "1.3.4"
 PROJECT_URL = "https://github.com/YoussefElnaka/egyptian-film-radar"
 
 EMAIL_ADDRESS = os.environ.get("EMAIL_ADDRESS")
@@ -970,7 +970,14 @@ class Buttondown:
             "slug": f"issue-{today()}",
             "archival_mode": "enabled",
             "commenting_mode": "disabled",
-        }, extra_headers={"X-Idempotency-Key": key})
+        }, extra_headers={
+            "X-Idempotency-Key": key,
+            # Since Buttondown's 2026-04-01 API version, creating an email that
+            # sends straight away ("about_to_send") is refused with
+            # "sending_requires_confirmation" until the API key has confirmed
+            # once with this header. Sending it every time is harmless.
+            "X-Buttondown-Live-Dangerously": "true",
+        })
 
     def cleanup_old_notes(self):
         """Delete private notes from earlier runs. They're kept for a day
@@ -1026,6 +1033,31 @@ def deliver_buttondown(subject, card, theater_hits, streaming_hits, warnings, st
     bd.publish(subject, card)
     print(f"Published to Buttondown subscribers: {subject}")
     return True
+
+
+def alert_admin_delivery_failed(subject, error):
+    """If publishing fails, email the admin instead of failing silently in a log
+    nobody reads. Private sends go through Buttondown's draft route, which can
+    still work when publishing doesn't. If this fails too, it's only logged."""
+    admin = [a.strip() for a in ADMIN_EMAIL.split(",") if a.strip()]
+    if not (BUTTONDOWN_API_KEY and admin):
+        return
+    e = html.escape
+    note = (
+        f'<div style="font-family:{FONT};font-size:14px;line-height:20px;color:{INK};padding:16px;">'
+        f'<p style="margin:0 0 12px 0;color:{ALERT_COLOR};font-weight:700;">'
+        f'The issue below was NOT sent to subscribers.</p>'
+        f'<p style="margin:0 0 6px 0;">Subject: {e(subject)}</p>'
+        f'<p style="margin:0 0 12px 0;">Error: <code>{e(hide_secrets(error))}</code></p>'
+        f'<p style="margin:0;color:{MUTED};">Nothing was saved, so the next run will try the same '
+        f'movies again. Fix the problem and re-run the task to send it.</p></div>'
+    )
+    try:
+        Buttondown(BUTTONDOWN_API_KEY).send_private(
+            f"Egyptian Film Radar: delivery FAILED ({today()})", note, admin)
+        print(f"An alert about the failed delivery was sent to {ADMIN_EMAIL}.")
+    except Exception as alert_error:
+        print(f"Couldn't email the admin about it either: {hide_secrets(alert_error)}")
 
 
 # ---------------------------------------------------------------------------
@@ -1102,6 +1134,7 @@ def main():
         except Exception as e:
             # Don't save, so nothing is marked as reported and next run tries again.
             print(f"ERROR: Buttondown delivery failed: {hide_secrets(e)}")
+            alert_admin_delivery_failed(subject, e)
             sys.exit(1)
         if not should_save:
             print("TEST MODE: nothing was saved to state.json.")
