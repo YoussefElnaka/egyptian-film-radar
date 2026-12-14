@@ -88,7 +88,7 @@ def env_number(name, default, kind=float):
         return default
 
 
-VERSION = "1.3.5"
+VERSION = "1.3.6"
 PROJECT_URL = "https://github.com/YoussefElnaka/egyptian-film-radar"
 
 EMAIL_ADDRESS = os.environ.get("EMAIL_ADDRESS")
@@ -948,7 +948,12 @@ class Buttondown:
             if "template" not in str(e).lower():
                 raise
             print("Note: Buttondown didn't accept the 'naked' template, using the default one.")
-            return self.request("POST", "/emails", extra_headers=extra_headers, json=payload)
+            # This is a different request, so it needs its own idempotency key.
+            # With the same key, Buttondown just replays the refusal above.
+            headers = dict(extra_headers or {})
+            if "X-Idempotency-Key" in headers:
+                headers["X-Idempotency-Key"] += "-default-template"
+            return self.request("POST", "/emails", extra_headers=headers, json=payload)
 
     @staticmethod
     def as_html(card):
